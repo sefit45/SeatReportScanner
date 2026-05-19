@@ -7,26 +7,15 @@ import mimetypes
 import re
 from playwright.sync_api import sync_playwright
 
-# =========================================
-# הגדרות מייל
-# =========================================
-
 SENDER_EMAIL = "sefit45@gmail.com"
-
-# App Password של Gmail — בלי רווחים
 APP_PASSWORD = "oirgibrixfqknmav"
-
-# נמענים
-TO_EMAIL = "sefit45@gmail.com,Itay@comy.co.il"
-
-# =========================================
-# קבצים
-# =========================================
+TO_EMAIL = "sefit45@gmail.com, Itay@comy.co.il"
 
 REPORT_FILE = Path("seat_report_unified.html")
 STANDALONE_REPORT_FILE = Path("seat_report_unified_standalone.html")
 REPORT_IMAGE = Path("seat_report_email.png")
 SEAT_MAPS_DIR = Path("seat_maps")
+COMPARISON_FILE = Path("comparison_summary.txt")
 
 
 def file_to_data_uri(file_path: Path) -> str:
@@ -39,187 +28,248 @@ def file_to_data_uri(file_path: Path) -> str:
 
 
 def create_standalone_html():
-    html = REPORT_FILE.read_text(encoding="utf-8")
+    html_content = REPORT_FILE.read_text(encoding="utf-8")
 
-    modal_css = """
-<style>
-#seatMapModalOverlay {
-    display: none;
-    position: fixed;
-    z-index: 999999;
-    inset: 0;
-    background: rgba(0,0,0,0.82);
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-}
-#seatMapModalBox {
-    background: #ffffff;
-    border-radius: 18px;
-    padding: 16px;
-    max-width: 96vw;
-    max-height: 94vh;
-    overflow: auto;
-    direction: rtl;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.35);
-}
-#seatMapModalBox img {
-    max-width: 100%;
-    height: auto;
-    display: block;
-}
-#seatMapCloseBtn {
-    position: sticky;
-    top: 0;
-    float: left;
-    background: #ff4d4f;
-    color: white;
-    border: none;
-    border-radius: 10px;
-    padding: 8px 16px;
-    font-size: 16px;
-    cursor: pointer;
-    margin-bottom: 10px;
-}
-</style>
-"""
-
-    modal_html = """
-<div id="seatMapModalOverlay" onclick="closeSeatMapModal(event)">
-    <div id="seatMapModalBox" onclick="event.stopPropagation()">
-        <button id="seatMapCloseBtn" onclick="closeSeatMapModal()">סגור</button>
-        <img id="seatMapModalImage" src="" alt="מפת מושבים מלאה">
-    </div>
-</div>
-
-<script>
-function openSeatMapModal(src) {
-    const overlay = document.getElementById("seatMapModalOverlay");
-    const img = document.getElementById("seatMapModalImage");
-    img.src = src;
-    overlay.style.display = "flex";
-}
-
-function closeSeatMapModal(event) {
-    const overlay = document.getElementById("seatMapModalOverlay");
-    const img = document.getElementById("seatMapModalImage");
-    img.src = "";
-    overlay.style.display = "none";
-}
-
-document.addEventListener("keydown", function(e) {
-    if (e.key === "Escape") {
-        closeSeatMapModal();
-    }
-});
-</script>
-"""
-
-    # מכניס CSS לפני סוף head אם יש, אחרת בתחילת הקובץ
-    if "</head>" in html:
-        html = html.replace("</head>", modal_css + "\n</head>")
-    else:
-        html = modal_css + html
-
-    # מכניס modal לפני סוף body אם יש, אחרת בסוף
-    if "</body>" in html:
-        html = html.replace("</body>", modal_html + "\n</body>")
-    else:
-        html = html + modal_html
-
-    # מחליף לינקים לתמונות מ-seat_maps לכפתור JS שפותח modal
     if SEAT_MAPS_DIR.exists():
         for image_file in SEAT_MAPS_DIR.glob("*.png"):
             data_uri = file_to_data_uri(image_file)
 
-            escaped_name = re.escape(image_file.name)
+            html_content = html_content.replace(
+                f'href="{image_file.as_posix()}"',
+                f'href="{data_uri}"'
+            )
 
-            patterns = [
-                rf'<a([^>]*?)href=["\']seat_maps/{escaped_name}["\']([^>]*?)>(.*?)</a>',
-                rf'<a([^>]*?)href=["\']\.\/seat_maps/{escaped_name}["\']([^>]*?)>(.*?)</a>',
-            ]
-
-            for pattern in patterns:
-                html = re.sub(
-                    pattern,
-                    lambda m: (
-                        '<a href="#" '
-                        f'onclick="openSeatMapModal(\'{data_uri}\'); return false;"'
-                        f'{m.group(1)}{m.group(2)}>'
-                        f'{m.group(3)}</a>'
-                    ),
-                    html,
-                    flags=re.IGNORECASE | re.DOTALL
-                )
-
-            # גיבוי: אם יש עדיין href פשוט
-            html = html.replace(
+            html_content = html_content.replace(
                 f'href="seat_maps/{image_file.name}"',
-                f'href="#" onclick="openSeatMapModal(\'{data_uri}\'); return false;"'
-            )
-            html = html.replace(
-                f"href='seat_maps/{image_file.name}'",
-                f"href=\"#\" onclick=\"openSeatMapModal('{data_uri}'); return false;\""
+                f'href="{data_uri}"'
             )
 
-    STANDALONE_REPORT_FILE.write_text(html, encoding="utf-8")
+    STANDALONE_REPORT_FILE.write_text(html_content, encoding="utf-8")
+
+
+def extract_href(line: str) -> str:
+    match = re.search(r"href=['\"]([^'\"]+)['\"]", line)
+    return match.group(1) if match else "#"
+
+
+def strip_html(value: str) -> str:
+    value = re.sub(r"<[^>]+>", "", value)
+    return value.replace("&nbsp;", " ").strip()
+
+
+def build_comparison_box():
+    if not COMPARISON_FILE.exists():
+        return ""
+
+    raw = COMPARISON_FILE.read_text(encoding="utf-8").strip()
+
+    if not raw:
+        return ""
+
+    lines = [line.strip() for line in raw.split("<br>") if line.strip()]
+
+    summary = ""
+    data_lines = []
+
+    for line in lines:
+        clean = strip_html(line)
+
+        if "סיכום שינוי" in clean:
+            summary = clean.replace("סיכום שינוי מהדוח הקודם:", "").strip()
+        else:
+            data_lines.append(line)
+
+    table_rows = ""
+
+    for index, line in enumerate(data_lines, start=1):
+        url = extract_href(line)
+        clean_line = strip_html(line)
+
+        parts = [p.strip() for p in clean_line.split("|")]
+
+        show_name = parts[0] if len(parts) > 0 else ""
+        city = parts[1] if len(parts) > 1 else ""
+        status = parts[2] if len(parts) > 2 else clean_line
+
+        if "נמכרו" in status:
+            badge_bg = "#dcfce7"
+            badge_color = "#166534"
+            row_bg = "#f0fdf4"
+            emoji = "😊"
+        elif "נוספו" in status:
+            badge_bg = "#fee2e2"
+            badge_color = "#991b1b"
+            row_bg = "#fff1f2"
+            emoji = "😢"
+        else:
+            badge_bg = "#fef3c7"
+            badge_color = "#92400e"
+            row_bg = "#ffffff"
+            emoji = "😐"
+
+        table_rows += f"""
+        <tr style="font-size:12px; background:{row_bg};">
+
+            <td style="
+                padding:4px 5px;
+                border-bottom:1px solid #ead7a4;
+                text-align:center;
+                font-weight:bold;
+                width:28px;
+                white-space:nowrap;
+            ">
+                {index}
+            </td>
+
+            <td style="
+                padding:4px 6px;
+                border-bottom:1px solid #ead7a4;
+                font-weight:bold;
+                white-space:nowrap;
+                text-align:right;
+            ">
+                {show_name}
+            </td>
+
+            <td style="
+                padding:4px 6px;
+                border-bottom:1px solid #ead7a4;
+                text-align:center;
+                white-space:nowrap;
+                width:75px;
+            ">
+                {city}
+            </td>
+
+            <td style="
+                padding:4px 6px;
+                border-bottom:1px solid #ead7a4;
+                text-align:center;
+                white-space:nowrap;
+            ">
+                <span style="
+                    background:{badge_bg};
+                    color:{badge_color};
+                    padding:3px 8px;
+                    border-radius:999px;
+                    font-weight:bold;
+                    font-size:11px;
+                    display:inline-block;
+                    white-space:nowrap;
+                ">
+                    {status}
+                </span>
+
+                <a href="{url}" target="_blank"
+                   style="
+                        background:#2563eb;
+                        color:white;
+                        padding:3px 8px;
+                        border-radius:8px;
+                        font-weight:bold;
+                        text-decoration:none;
+                        margin-right:6px;
+                        font-size:11px;
+                        white-space:nowrap;
+                        display:inline-block;
+                   ">
+                    פתח מופע
+                </a>
+            </td>
+
+            <td style="
+                padding:4px 4px;
+                border-bottom:1px solid #ead7a4;
+                text-align:center;
+                font-size:15px;
+                width:28px;
+                white-space:nowrap;
+            ">
+                {emoji}
+            </td>
+
+        </tr>
+        """
+
+    return f"""
+    <div style="
+        background:#fff7e6;
+        border:1px solid #ffd591;
+        border-radius:16px;
+        padding:14px;
+        margin:14px 0 20px 0;
+        direction:rtl;
+        text-align:right;
+        color:#1f2937;
+        font-family:Arial;
+    ">
+        <div style="font-size:20px; font-weight:bold; margin-bottom:6px;">
+            📊 שינוי ביחס לדוח הקודם
+        </div>
+
+        <div style="font-size:14px; margin-bottom:10px; color:#374151;">
+            {summary}
+        </div>
+
+        <table style="
+            width:auto;
+            min-width:760px;
+            max-width:900px;
+            margin-right:0;
+            margin-left:auto;
+
+            border-collapse:collapse;
+            background:white;
+            border-radius:12px;
+            overflow:hidden;
+
+            table-layout:fixed;
+        ">
+            <thead>
+                <tr style="background:#071633; color:white; font-size:12px;">
+                    <th style="padding:5px 5px; text-align:center; width:28px;">#</th>
+                    <th style="padding:5px 6px; text-align:right;">מופע</th>
+                    <th style="padding:5px 6px; text-align:center; width:75px;">עיר</th>
+                    <th style="padding:5px 6px; text-align:center;">סטטוס שינוי</th>
+                    <th style="padding:5px 4px; text-align:center; width:28px;"></th>
+                </tr>
+            </thead>
+            <tbody>
+                {table_rows}
+            </tbody>
+        </table>
+    </div>
+    """
 
 
 create_standalone_html()
 
-# =========================================
-# צילום הדוח לתוך גוף המייל
-# =========================================
-
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
-
-    page = browser.new_page(
-        viewport={
-            "width": 1700,
-            "height": 1200
-        }
-    )
-
-    page.goto(
-        REPORT_FILE.resolve().as_uri(),
-        wait_until="networkidle"
-    )
-
-    page.screenshot(
-        path=str(REPORT_IMAGE),
-        full_page=True
-    )
-
+    page = browser.new_page(viewport={"width": 1700, "height": 1200})
+    page.goto(REPORT_FILE.resolve().as_uri(), wait_until="networkidle")
+    page.screenshot(path=str(REPORT_IMAGE), full_page=True)
     browser.close()
 
-# =========================================
-# יצירת הודעת מייל
-# =========================================
+
+comparison_box = build_comparison_box()
 
 msg = EmailMessage()
 
-msg["Subject"] = f"Seat Report - {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+msg["Subject"] = f"🎟️ סטטוס מכירות באולמות הקצאת כרטיסים - {datetime.now().strftime('%d/%m/%Y | %H:%M')}"
 msg["From"] = SENDER_EMAIL
 msg["To"] = TO_EMAIL
 
-msg.set_content("""
-שלום,
+msg.set_content("")
 
-מצורף דוח זמינות המושבים המעודכן.
-
-פתח את קובץ ה-HTML המצורף.
-הלינקים של “פתח מפה מלאה” יפתחו את התמונה בתוך הדוח עצמו.
-
-בברכה,
-מערכת הסריקה האוטומטית
-""")
-
-html_body = """
+html_body = f"""
 <html dir="rtl">
 <body style="direction:rtl; text-align:right; font-family:Arial; background:#f4f6fb; padding:20px;">
     <h2 style="color:#132a63;">דוח זמינות מושבים</h2>
     <p>מצורף דוח זמינות המושבים המעודכן:</p>
+
+    {comparison_box}
+
     <img src="cid:report_image" style="width:100%; max-width:1400px; border-radius:16px; border:1px solid #dcdcdc;">
 </body>
 </html>
@@ -237,7 +287,6 @@ with open(REPORT_IMAGE, "rb") as img:
         cid="report_image"
     )
 
-# מצרף את הדוח העצמאי עם התמונות מוטמעות בפנים
 with open(STANDALONE_REPORT_FILE, "rb") as f:
     msg.add_attachment(
         f.read(),
@@ -246,7 +295,6 @@ with open(STANDALONE_REPORT_FILE, "rb") as f:
         filename="seat_report_unified.html"
     )
 
-# מצרף גם תמונת סיכום
 with open(REPORT_IMAGE, "rb") as f:
     msg.add_attachment(
         f.read(),
